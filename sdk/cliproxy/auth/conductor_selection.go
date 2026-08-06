@@ -1011,19 +1011,28 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		m.mu.RUnlock()
 		return nil, nil, &Error{Code: "auth_not_found", Message: "no auth available"}
 	}
-	available, errAvailable := m.availableAuthsForRouteModel(candidates, provider, model, time.Now())
-	if errAvailable != nil {
-		m.mu.RUnlock()
-		return nil, nil, errAvailable
-	}
-	available = cloneAuthSlice(available)
+	candidates = cloneAuthSlice(candidates)
 	m.mu.RUnlock()
 
-	selected, handled, errPick := m.pickViaPluginScheduler(ctx, pluginScheduler, provider, []string{provider}, model, opts, tried, available)
+	// Authorization schedulers must see every model-capable credential before
+	// CPA applies priority and temporary availability filtering. Otherwise a
+	// higher-priority but unauthorized credential can hide the only credential
+	// the downstream key is allowed to use.
+	selected, handled, errPick := m.pickViaPluginScheduler(ctx, pluginScheduler, provider, []string{provider}, model, opts, tried, candidates)
 	if errPick != nil {
 		return nil, nil, errPick
 	}
-	if !handled {
+	if handled {
+		selectedAvailable, errAvailable := m.availableAuthsForRouteModel([]*Auth{selected}, provider, model, time.Now())
+		if errAvailable != nil {
+			return nil, nil, errAvailable
+		}
+		selected = selectedAvailable[0]
+	} else {
+		available, errAvailable := m.availableAuthsForRouteModel(candidates, provider, model, time.Now())
+		if errAvailable != nil {
+			return nil, nil, errAvailable
+		}
 		selectorCtx := withWeightedSelectorStateModel(ctx, selector, model)
 		selected, errPick = selector.Pick(selectorCtx, provider, selectionArgForSelector(selector, model), opts, available)
 		if errPick != nil {
@@ -1329,19 +1338,26 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 		m.mu.RUnlock()
 		return nil, nil, "", &Error{Code: "auth_not_found", Message: "no auth available"}
 	}
-	available, errAvailable := m.availableAuthsForRouteModel(candidates, "mixed", model, time.Now())
-	if errAvailable != nil {
-		m.mu.RUnlock()
-		return nil, nil, "", errAvailable
-	}
-	available = cloneAuthSlice(available)
+	candidates = cloneAuthSlice(candidates)
 	m.mu.RUnlock()
 
-	selected, handled, errPick := m.pickViaPluginScheduler(ctx, pluginScheduler, "mixed", providers, model, opts, tried, available)
+	// Run policy schedulers before priority/cooldown filtering so an
+	// unauthorized credential can never hide the authorized provider.
+	selected, handled, errPick := m.pickViaPluginScheduler(ctx, pluginScheduler, "mixed", providers, model, opts, tried, candidates)
 	if errPick != nil {
 		return nil, nil, "", errPick
 	}
-	if !handled {
+	if handled {
+		selectedAvailable, errAvailable := m.availableAuthsForRouteModel([]*Auth{selected}, "mixed", model, time.Now())
+		if errAvailable != nil {
+			return nil, nil, "", errAvailable
+		}
+		selected = selectedAvailable[0]
+	} else {
+		available, errAvailable := m.availableAuthsForRouteModel(candidates, "mixed", model, time.Now())
+		if errAvailable != nil {
+			return nil, nil, "", errAvailable
+		}
 		selectorCtx := withWeightedSelectorStateModel(ctx, selector, model)
 		selected, errPick = selector.Pick(selectorCtx, "mixed", selectionArgForSelector(selector, model), opts, available)
 		if errPick != nil {

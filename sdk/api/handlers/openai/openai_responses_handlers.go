@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/client/codex/optimize-multi-agent-v2"
@@ -358,9 +359,14 @@ func (h *OpenAIResponsesAPIHandler) Models() []map[string]any {
 // It returns a list of available AI models with their capabilities
 // and specifications in OpenAIResponses-compatible format.
 func (h *OpenAIResponsesAPIHandler) OpenAIResponsesModels(c *gin.Context) {
+	models, err := h.FilterModelCatalog(c, h.Models(), registry.GetGlobalRegistry().GetModelProvidersSnapshot())
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "model catalog unavailable"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"object": "list",
-		"data":   h.Models(),
+		"data":   models,
 	})
 }
 
@@ -526,8 +532,20 @@ func (h *OpenAIResponsesAPIHandler) handleStreamingResponse(c *gin.Context, rawJ
 		c.Header("Access-Control-Allow-Origin", "*")
 	}
 	framer := &responsesSSEFramer{}
+	keepAliveInterval := handlers.StreamingKeepAliveInterval(h.Cfg)
+	var bootstrapKeepAlive *time.Ticker
+	var bootstrapKeepAliveC <-chan time.Time
+	if keepAliveInterval > 0 {
+		bootstrapKeepAlive = time.NewTicker(keepAliveInterval)
+		defer bootstrapKeepAlive.Stop()
+		bootstrapKeepAliveC = bootstrapKeepAlive.C
+	}
+	streamStarted := false
 
-	// Peek at the first chunk
+	// Peek at the first chunk while still emitting configured heartbeats.
+	// Compaction may spend tens of seconds upstream before producing its first
+	// response event; without a bootstrap heartbeat, downstream clients and
+	// gateways can cancel an otherwise healthy request during that silent gap.
 	for {
 		select {
 		case <-c.Request.Context().Done():
@@ -539,8 +557,25 @@ func (h *OpenAIResponsesAPIHandler) handleStreamingResponse(c *gin.Context, rawJ
 				errChan = nil
 				continue
 			}
-			// Upstream failed immediately. Return proper error status and JSON.
-			h.WriteErrorResponse(c, errMsg)
+			if streamStarted {
+				status := http.StatusInternalServerError
+				errText := http.StatusText(status)
+				if errMsg != nil {
+					if errMsg.StatusCode > 0 {
+						status = errMsg.StatusCode
+					}
+					if errMsg.Error != nil && errMsg.Error.Error() != "" {
+						errText = errMsg.Error.Error()
+					}
+				}
+				chunk := handlers.BuildOpenAIResponsesStreamErrorChunk(status, errText, 0)
+				_, _ = fmt.Fprintf(c.Writer, "event: error\ndata: %s\n\n", string(chunk))
+				flusher.Flush()
+			} else {
+				// No bytes have been committed yet, so preserve the proper HTTP
+				// status for immediate upstream failures.
+				h.WriteErrorResponse(c, errMsg)
+			}
 			if errMsg != nil {
 				cliCancel(errMsg.Error)
 			} else {
@@ -559,6 +594,11 @@ func (h *OpenAIResponsesAPIHandler) handleStreamingResponse(c *gin.Context, rawJ
 			}
 
 			// Success! Set headers.
+			if bootstrapKeepAlive != nil {
+				bootstrapKeepAlive.Stop()
+				bootstrapKeepAlive = nil
+				bootstrapKeepAliveC = nil
+			}
 			setSSEHeaders()
 			handlers.WriteUpstreamHeaders(c.Writer.Header(), upstreamHeaders)
 
@@ -569,6 +609,12 @@ func (h *OpenAIResponsesAPIHandler) handleStreamingResponse(c *gin.Context, rawJ
 			// Continue
 			h.forwardResponsesStream(c, flusher, func(err error) { cliCancel(err) }, dataChan, errChan, framer)
 			return
+		case <-bootstrapKeepAliveC:
+			setSSEHeaders()
+			handlers.WriteUpstreamHeaders(c.Writer.Header(), upstreamHeaders)
+			_, _ = c.Writer.Write([]byte(": keep-alive\n\n"))
+			flusher.Flush()
+			streamStarted = true
 		}
 	}
 }
