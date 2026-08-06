@@ -1464,7 +1464,9 @@ func TestManagerPluginSchedulerSeesLowerPriorityAuthorizedCandidate(t *testing.T
 	}
 	manager.SetPluginScheduler(scheduler)
 
-	got, _, errPick := manager.pickNext(context.Background(), "codex", "gpt-policy-test", cliproxyexecutor.Options{}, nil)
+	got, _, errPick := manager.pickNext(context.Background(), "codex", "gpt-policy-test", cliproxyexecutor.Options{}, map[string]struct{}{
+		"authorized-low": {},
+	})
 	if errPick != nil {
 		t.Fatalf("pickNext() error = %v", errPick)
 	}
@@ -1496,7 +1498,9 @@ func TestManagerPluginSchedulerMixedSeesLowerPriorityAuthorizedCandidate(t *test
 	}
 	manager.SetPluginScheduler(scheduler)
 
-	got, _, provider, errPick := manager.pickNextMixed(context.Background(), []string{"codex", "copilot"}, "gpt-policy-test", cliproxyexecutor.Options{}, nil)
+	got, _, provider, errPick := manager.pickNextMixed(context.Background(), []string{"codex", "copilot"}, "gpt-policy-test", cliproxyexecutor.Options{}, map[string]struct{}{
+		"authorized-low": {},
+	})
 	if errPick != nil {
 		t.Fatalf("pickNextMixed() error = %v", errPick)
 	}

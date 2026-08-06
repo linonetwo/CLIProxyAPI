@@ -413,6 +413,23 @@ func cloneAuthSlice(auths []*Auth) []*Auth {
 	return out
 }
 
+func untriedAuths(auths []*Auth, tried map[string]struct{}) []*Auth {
+	if len(auths) == 0 || len(tried) == 0 {
+		return auths
+	}
+	out := make([]*Auth, 0, len(auths))
+	for _, auth := range auths {
+		if auth == nil {
+			continue
+		}
+		if _, used := tried[auth.ID]; used {
+			continue
+		}
+		out = append(out, auth)
+	}
+	return out
+}
+
 func schedulerAuthCandidates(auths []*Auth) []pluginapi.SchedulerAuthCandidate {
 	if len(auths) == 0 {
 		return nil
@@ -989,9 +1006,6 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		if !eligibility.allows(candidate) {
 			continue
 		}
-		if _, used := tried[candidate.ID]; used {
-			continue
-		}
 		candidates = append(candidates, candidate)
 	}
 	if len(candidates) == 0 {
@@ -1016,7 +1030,7 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		}
 		selected = selectedAvailable[0]
 	} else {
-		available, errAvailable := m.availableAuthsForRouteModel(candidates, provider, model, time.Now())
+		available, errAvailable := m.availableAuthsForRouteModel(untriedAuths(candidates, tried), provider, model, time.Now())
 		if errAvailable != nil {
 			return nil, nil, errAvailable
 		}
@@ -1301,9 +1315,6 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 		if _, ok := providerSet[providerKey]; !ok {
 			continue
 		}
-		if _, used := tried[candidate.ID]; used {
-			continue
-		}
 		if _, ok := m.executors[providerKey]; !ok {
 			continue
 		}
@@ -1330,7 +1341,7 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 		}
 		selected = selectedAvailable[0]
 	} else {
-		available, errAvailable := m.availableAuthsForRouteModel(candidates, "mixed", model, time.Now())
+		available, errAvailable := m.availableAuthsForRouteModel(untriedAuths(candidates, tried), "mixed", model, time.Now())
 		if errAvailable != nil {
 			return nil, nil, "", errAvailable
 		}
