@@ -193,10 +193,36 @@ func requestExecutionMetadata(ctx context.Context) map[string]any {
 	if callerScope := requestCallerScope(ginCtx); callerScope != "" {
 		meta[coreexecutor.CallerScopeMetadataKey] = callerScope
 	}
+	if authMetadata := requestFrontendAuthMetadata(ginCtx); len(authMetadata) > 0 {
+		meta[coreexecutor.FrontendAuthMetadataKey] = authMetadata
+	}
 	if disallowFreeAuthFromContext(ctx) {
 		meta[coreexecutor.DisallowFreeAuthMetadataKey] = true
 	}
 	return meta
+}
+
+func requestFrontendAuthMetadata(ginCtx *gin.Context) map[string]string {
+	if ginCtx == nil {
+		return nil
+	}
+	raw, exists := ginCtx.Get("accessMetadata")
+	if !exists || raw == nil {
+		return nil
+	}
+	source, ok := raw.(map[string]string)
+	if !ok || len(source) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(source))
+	for key, value := range source {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		out[key] = value
+	}
+	return out
 }
 
 func requestClientIP(request *http.Request) string {

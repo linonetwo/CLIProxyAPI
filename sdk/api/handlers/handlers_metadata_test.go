@@ -68,6 +68,34 @@ func TestRequestExecutionMetadataIncludesHashedCallerScope(t *testing.T) {
 	}
 }
 
+func TestRequestExecutionMetadataIncludesNamespacedFrontendAuthMetadata(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ginCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ginCtx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	authMetadata := map[string]string{
+		"key_hash":        "sha256:test",
+		"requested_model": "codex-csil/gpt-5.6-sol",
+	}
+	ginCtx.Set("accessMetadata", authMetadata)
+	ctx := context.WithValue(context.Background(), "gin", ginCtx)
+
+	meta := requestExecutionMetadata(ctx)
+	got, ok := meta[coreexecutor.FrontendAuthMetadataKey].(map[string]string)
+	if !ok {
+		t.Fatalf("frontend auth metadata type = %T, want map[string]string", meta[coreexecutor.FrontendAuthMetadataKey])
+	}
+	if got["key_hash"] != "sha256:test" || got["requested_model"] != "codex-csil/gpt-5.6-sol" {
+		t.Fatalf("frontend auth metadata = %#v", got)
+	}
+	authMetadata["key_hash"] = "mutated"
+	if got["key_hash"] != "sha256:test" {
+		t.Fatal("frontend auth metadata aliases Gin context storage")
+	}
+	if _, exists := meta["key_hash"]; exists {
+		t.Fatal("frontend auth metadata leaked into the host metadata namespace")
+	}
+}
+
 func TestRequestExecutionMetadataTraceCallbackWebsocketDetection(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
