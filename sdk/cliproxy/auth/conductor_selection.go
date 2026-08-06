@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
 )
@@ -980,15 +979,6 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		return nil, nil, &Error{Code: "executor_not_found", Message: "executor not registered"}
 	}
 	candidates := make([]*Auth, 0, len(m.auths))
-	modelKey := strings.TrimSpace(model)
-	// Always use base model name (without thinking suffix) for auth matching.
-	if modelKey != "" {
-		parsed := thinking.ParseSuffix(modelKey)
-		if parsed.ModelName != "" {
-			modelKey = strings.TrimSpace(parsed.ModelName)
-		}
-	}
-	registryRef := registry.GetGlobalRegistry()
 	for _, candidate := range m.auths {
 		if candidate == nil || executorKeyFromAuth(candidate) != provider || candidate.Disabled {
 			continue
@@ -1002,9 +992,6 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		if _, used := tried[candidate.ID]; used {
 			continue
 		}
-		if modelKey != "" && !m.authSupportsRouteModel(registryRef, candidate, model) {
-			continue
-		}
 		candidates = append(candidates, candidate)
 	}
 	if len(candidates) == 0 {
@@ -1014,10 +1001,10 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 	candidates = cloneAuthSlice(candidates)
 	m.mu.RUnlock()
 
-	// Authorization schedulers must see every model-capable credential before
-	// CPA applies priority and temporary availability filtering. Otherwise a
-	// higher-priority but unauthorized credential can hide the only credential
-	// the downstream key is allowed to use.
+	// Authorization schedulers must see every enabled provider credential before
+	// CPA applies model-catalog, priority, and temporary availability filtering.
+	// Otherwise an unauthorized credential, or a transiently stale catalog, can
+	// hide the only credential the downstream key is allowed to use.
 	selected, handled, errPick := m.pickViaPluginScheduler(ctx, pluginScheduler, provider, []string{provider}, model, opts, tried, candidates)
 	if errPick != nil {
 		return nil, nil, errPick
@@ -1297,15 +1284,6 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 	selector := m.selector
 	pluginScheduler := m.pluginScheduler
 	candidates := make([]*Auth, 0, len(m.auths))
-	modelKey := strings.TrimSpace(model)
-	// Always use base model name (without thinking suffix) for auth matching.
-	if modelKey != "" {
-		parsed := thinking.ParseSuffix(modelKey)
-		if parsed.ModelName != "" {
-			modelKey = strings.TrimSpace(parsed.ModelName)
-		}
-	}
-	registryRef := registry.GetGlobalRegistry()
 	for _, candidate := range m.auths {
 		if candidate == nil || candidate.Disabled {
 			continue
@@ -1329,9 +1307,6 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 		if _, ok := m.executors[providerKey]; !ok {
 			continue
 		}
-		if modelKey != "" && !m.authSupportsRouteModel(registryRef, candidate, model) {
-			continue
-		}
 		candidates = append(candidates, candidate)
 	}
 	if len(candidates) == 0 {
@@ -1341,8 +1316,9 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 	candidates = cloneAuthSlice(candidates)
 	m.mu.RUnlock()
 
-	// Run policy schedulers before priority/cooldown filtering so an
-	// unauthorized credential can never hide the authorized provider.
+	// Run policy schedulers before model-catalog, priority, and cooldown
+	// filtering so an unauthorized credential or transiently stale catalog can
+	// never hide the authorized provider.
 	selected, handled, errPick := m.pickViaPluginScheduler(ctx, pluginScheduler, "mixed", providers, model, opts, tried, candidates)
 	if errPick != nil {
 		return nil, nil, "", errPick
