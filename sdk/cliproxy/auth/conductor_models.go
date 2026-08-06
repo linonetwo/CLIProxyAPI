@@ -267,6 +267,12 @@ func (m *Manager) executionModelCandidatesWithAlias(auth *Auth, routeModel strin
 	var candidates []string
 	if auth != nil && auth.Attributes != nil {
 		if homeModel := strings.TrimSpace(auth.Attributes[homeUpstreamModelAttributeKey]); homeModel != "" {
+			// Home dispatches the client-visible route model for accounting. When
+			// that route uses CPA's native "prefix/model" syntax, never forward
+			// the prefix to the selected upstream account. The regular candidate
+			// path already applies the same rewrite above; retained Home/WebSocket
+			// selections must do so as well.
+			homeModel = rewriteModelForAuth(homeModel, auth)
 			candidates = []string{homeModel}
 		}
 	}
