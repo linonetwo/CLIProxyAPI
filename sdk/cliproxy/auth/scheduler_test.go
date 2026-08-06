@@ -1442,6 +1442,69 @@ func TestManagerPluginSchedulerPickNextMixedSelectsProvider(t *testing.T) {
 	}
 }
 
+func TestManagerPluginSchedulerSeesLowerPriorityAuthorizedCandidate(t *testing.T) {
+	manager := NewManager(nil, &FillFirstSelector{}, nil)
+	manager.executors["codex"] = schedulerTestExecutor{}
+	for _, auth := range []*Auth{
+		{ID: "unauthorized-high", Provider: "codex", Status: StatusActive, Attributes: map[string]string{"priority": "100"}},
+		{ID: "authorized-low", Provider: "codex", Status: StatusActive, Attributes: map[string]string{"priority": "1"}},
+	} {
+		if _, errRegister := manager.Register(context.Background(), auth); errRegister != nil {
+			t.Fatalf("Register(%s) error = %v", auth.ID, errRegister)
+		}
+	}
+	scheduler := &fakePluginScheduler{
+		handled: true,
+		pick: func(_ context.Context, req pluginapi.SchedulerPickRequest) (pluginapi.SchedulerPickResponse, bool, error) {
+			if len(req.Candidates) != 2 {
+				t.Fatalf("scheduler candidates = %#v, want both priority tiers", req.Candidates)
+			}
+			return pluginapi.SchedulerPickResponse{Handled: true, AuthID: "authorized-low"}, true, nil
+		},
+	}
+	manager.SetPluginScheduler(scheduler)
+
+	got, _, errPick := manager.pickNext(context.Background(), "codex", "", cliproxyexecutor.Options{}, nil)
+	if errPick != nil {
+		t.Fatalf("pickNext() error = %v", errPick)
+	}
+	if got == nil || got.ID != "authorized-low" {
+		t.Fatalf("pickNext() auth = %#v, want authorized-low", got)
+	}
+}
+
+func TestManagerPluginSchedulerMixedSeesLowerPriorityAuthorizedCandidate(t *testing.T) {
+	manager := NewManager(nil, &FillFirstSelector{}, nil)
+	manager.executors["codex"] = schedulerTestExecutor{}
+	manager.executors["copilot"] = schedulerTestExecutor{}
+	for _, auth := range []*Auth{
+		{ID: "unauthorized-high", Provider: "copilot", Status: StatusActive, Attributes: map[string]string{"priority": "100"}},
+		{ID: "authorized-low", Provider: "codex", Status: StatusActive, Attributes: map[string]string{"priority": "1"}},
+	} {
+		if _, errRegister := manager.Register(context.Background(), auth); errRegister != nil {
+			t.Fatalf("Register(%s) error = %v", auth.ID, errRegister)
+		}
+	}
+	scheduler := &fakePluginScheduler{
+		handled: true,
+		pick: func(_ context.Context, req pluginapi.SchedulerPickRequest) (pluginapi.SchedulerPickResponse, bool, error) {
+			if len(req.Candidates) != 2 {
+				t.Fatalf("scheduler candidates = %#v, want both priority tiers", req.Candidates)
+			}
+			return pluginapi.SchedulerPickResponse{Handled: true, AuthID: "authorized-low"}, true, nil
+		},
+	}
+	manager.SetPluginScheduler(scheduler)
+
+	got, _, provider, errPick := manager.pickNextMixed(context.Background(), []string{"codex", "copilot"}, "", cliproxyexecutor.Options{}, nil)
+	if errPick != nil {
+		t.Fatalf("pickNextMixed() error = %v", errPick)
+	}
+	if got == nil || got.ID != "authorized-low" || provider != "codex" {
+		t.Fatalf("pickNextMixed() = auth %#v provider %q, want authorized-low/codex", got, provider)
+	}
+}
+
 func TestManagerInactivePluginSchedulerKeepsMixedFastPath(t *testing.T) {
 	manager := NewManager(nil, &RoundRobinSelector{}, nil)
 	manager.executors["gemini"] = schedulerTestExecutor{}
